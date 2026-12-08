@@ -1,0 +1,872 @@
+#Requires AutoHotkey v2.0
+#SingleInstance Force
+; @@MAMMO-AUTOUPDATE@@  <- marker line. The updater refuses any downloaded script without it.
+#Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
+#Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
+
+AppVersion := "0.1.0"              ; shown in the window title. On every release, bump this
+                                   ; AND version.txt in the repository to the same number.
+
+; ============================================================
+;  UPDATES FROM GITHUB
+; ============================================================
+; Checked once at startup (and with the "Check for updates" button). Only reads
+; raw.githubusercontent.com - never api.github.com (rate-limited for the shared hospital IP).
+GitHubUser     := "jz99qc"
+GitHubRepo     := "Mammo-PS-GUI"
+GitHubScript   := "Mammo-Buttons.ahk"   ; this script's file name in the repository
+; Branch to update from: "main" (production) unless a settings file next to the script
+; says otherwise, e.g. Mammo-Buttons.ini containing:
+;   [Update]
+;   Branch=dev
+SettingsFile   := A_ScriptDir "\Mammo-Buttons.ini"
+UpdateBranch   := IniRead(SettingsFile, "Update", "Branch", "main")
+UpdateBaseUrl  := "https://raw.githubusercontent.com/" GitHubUser "/" GitHubRepo "/" UpdateBranch "/"
+RemoteVersion  := ""               ; newer version found on GitHub ("" = none)
+
+PSMatch := "ahk_exe Nuance.PowerScribe360.exe"
+
+StepDelay := 200                   ; starting ms pause after each field is filled, so PowerScribe
+                                   ; finishes before the next field starts (changeable in the window)
+DelayStep := 100, DelayMin := 100, DelayMax := 2000   ; -/+ buttons change it by 100 ms, 100-2000
+
+#!Esc::ExitApp                     ; Win+Alt+Esc to quit
+
+; ============================================================
+;  FIELD NAMES AND CHOICES (exactly as UIA shows them)
+; ============================================================
+DensityField := "Breast Density"
+Densities := [
+    ; [button label, pick list choice]
+    ["Fatty",     "fatty"],
+    ["Scattered", "scattered"],
+    ["Hetero",    "hetero"],
+    ["Extreme",   "extreme"]
+]
+
+RiskField := "TC"
+RiskLevels := [
+    ; [column label, pick list choice]
+    ["Average risk",        "average"],
+    ["High risk",           "elevated"],
+    ["No risk calculation", "no calculation"]
+]
+
+AssessmentField := "Breast Assessment"
+
+; NOTE: Findings is not edited by any button (all rows use Findings: "").
+; The PowerScribe template's Findings section has since changed, so this field
+; name is out of date. To edit Findings again, first update this to match the
+; current template (check the field name with UIA Viewer).
+FindingsField := "There are no suspicious masses, calcifications, or areas of architectural distortion."
+
+RecField := "Breast Laterality Recommendation"
+RecChoice := "Screening Mamm Bilat 1 Year"
+
+ComparisonField := "Comparison"   ; PowerScribe comparison field (non-strict pick list;
+                                  ; the script pastes text over it, never picks a choice)
+
+; ============================================================
+;  EPIC (for the date of the most recent prior mammogram)
+; ============================================================
+EpicMatch      := "Hyperspace ahk_class Chrome_WidgetWin_1"
+EpicExamClass  := "sectionTitle"   ; exam names have this in their ClassName
+EpicDatePrefix := "Ended on "      ; date text looks like "Ended on 10/22/2025"
+EpicExamWord   := "MAM"            ; exam name must contain this (any capitalization)
+
+; ============================================================
+;  RESET TEMPLATE (Insert > AutoText > AutoText > "RG Screening Mammo [P]")
+; ============================================================
+; The template list is not visible to UIA, so it is read from the screen with OCR.
+; A line counts only if "RG Screening Mammo" is followed by nothing but a bracketed
+; P or S. OCR often misreads the brackets (as I, l, |, 1, ( etc.), so those are allowed.
+TemplateRegex := "i)^\s*RG\s*Screening\s*Mammo\s*[\[\(\{|Il1!]?\s*([PS])\s*[\]\)\}|Il1!]?\s*$"
+TemplateLetter := "P"              ; the [P] template; backup = upper of two matches ([P] sorts before [S])
+
+; ============================================================
+;  ROWS (one row of 12 buttons per exam type)
+; ============================================================
+;   Label      = row title in the GUI
+;   Assessment = Breast Assessment choice
+;   Rec        = Breast Laterality Recommendation choice ("" = leave at default)
+;   Findings   = text to paste over the findings field ("" = leave the default text)
+;   Primary    = true for the most-used row (larger buttons, green label, divider below)
+Rows := [
+    {Label: "NEGATIVE",                   Assessment: "1", Rec: RecChoice, Primary: true, Findings: ""},
+    {Label: "Benign - BIR 2",             Assessment: "2", Rec: RecChoice, Findings: ""},
+    {Label: "Needs more imaging - BIR 0", Assessment: "0", Rec: "",        Findings: ""}
+]
+
+; ============================================================
+;  GUI: for each row, one column per risk level, 4 density buttons in each
+; ============================================================
+; +E0x08000000 = clicking a button does not take focus away from PowerScribe
+; (No +ToolWindow, so the window has a minimize button and a taskbar button to restore it)
+MammoGui := Gui("+AlwaysOnTop +MinimizeBox +E0x08000000", "Screening Mammo Helper v" AppVersion)
+MammoGui.OnEvent("Close", (*) => ExitApp())
+
+; Invisible zero-size button, added first, so Windows gives keyboard focus to
+; it instead of a real button (a focused real button ignores clicks here).
+MammoGui.Add("Button", "x0 y0 w0 h0")
+
+ButtonActions := Map()              ; button handle -> what that button does
+
+; Look of the most-used row vs. the other rows
+PrimaryStyle := {LabelFont: "bold s12 c006400", HeaderFont: "bold s9", BtnFont: "norm s11", BtnH: 34}
+OtherStyle   := {LabelFont: "bold s12 c000000", HeaderFont: "bold s8 c808080", BtnFont: "norm s8", BtnH: 22}
+
+HighlightColor := "81C784"          ; medium green box behind Negative / Average risk
+
+ColW := 120
+RowW := ColW * 3 + 20
+rowTop := 10
+for row in Rows {
+    isPrimary := row.HasOwnProp("Primary") && row.Primary
+    st := isPrimary ? PrimaryStyle : OtherStyle
+
+    if isPrimary {
+        ; thick dark bar above the main row
+        AddLine(rowTop, 10, "404040")
+        rowTop += 16
+    }
+
+    ; thin line, row label, thin line
+    AddLine(rowTop, 1, "000000")
+    MammoGui.SetFont(st.LabelFont)
+    label := MammoGui.Add("Text", "x10 y" (rowTop + 4) " w" RowW, row.Label)
+    label.GetPos(, &ly, , &lh)
+    AddLine(ly + lh + 2, 1, "000000")
+    ly += 4                        ; push the column headers below the line
+
+    for i, risk in RiskLevels {
+        x := 10 + (i - 1) * (ColW + 10)
+        MammoGui.SetFont("norm cDefault")
+        MammoGui.SetFont(st.HeaderFont)
+        hdrBg := (isPrimary && i = 1) ? " Background" HighlightColor : ""   ; match the colored box
+        hdr := MammoGui.Add("Text", "x" x " y" (ly + lh + 2) " w" ColW " Center" hdrBg, risk[1])
+        MammoGui.SetFont("norm cDefault")
+        MammoGui.SetFont(st.BtnFont)
+        for density in Densities {
+            ; -Tabstop: real buttons never take keyboard focus
+            btn := MammoGui.Add("Button", "x" x " y+4 w" ColW " h" st.BtnH " -Tabstop", density[1])
+            ButtonActions[btn.Hwnd] := FillExam.Bind(row, density[2], risk[2])
+        }
+
+        ; Main row, first column: colored box behind the header and its 4 buttons
+        if isPrimary && (i = 1) {
+            hdr.GetPos(, &hy)
+            btn.GetPos(, &by, , &bh)
+            AddPanel(x - 5, hy - 2, ColW + 10, (by + bh + 5) - (hy - 2), HighlightColor)
+        }
+    }
+    btn.GetPos(, &by, , &bh)
+    rowTop := by + bh + 12
+
+    if isPrimary {
+        ; thick dark bar below the main row
+        AddLine(rowTop + 4, 10, "404040")
+        rowTop += 30
+    }
+}
+
+; Draws a colored box that sits BEHIND the buttons it overlaps
+AddPanel(x, y, w, h, color) {
+    global MammoGui
+    ; +0x4000000 (WS_CLIPSIBLINGS) keeps the box from painting over the buttons
+    panel := MammoGui.Add("Text", "x" x " y" y " w" w " h" h " Background" color " +0x4000000")
+    ; move it to the back so the buttons draw on top (1 = HWND_BOTTOM, 0x13 = no move/size/activate)
+    DllCall("SetWindowPos", "Ptr", panel.Hwnd, "Ptr", 1, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13)
+}
+
+; Draws a solid horizontal line across the window (y position, thickness, color)
+AddLine(y, thickness, color) {
+    global MammoGui, RowW
+    MammoGui.Add("Text", "x10 y" y " w" RowW " h" thickness " Background" color)
+}
+MammoGui.SetFont("norm cDefault")
+
+; On/off toggle for filling the comparison date from Epic (starts on, not remembered)
+EpicToggle := MammoGui.Add("Checkbox", "x10 y" rowTop " -Tabstop Checked", "Fill comparison date from Epic")
+ButtonActions[EpicToggle.Hwnd] := (*) => (EpicToggle.Value := !EpicToggle.Value)
+
+; On/off toggle: if a field can't be found, click "Fields" in the sidebar and retry (starts on)
+FieldsToggle := MammoGui.Add("Checkbox", "x10 y+6 -Tabstop Checked", "Auto-recover from fields error")
+ButtonActions[FieldsToggle.Hwnd] := (*) => (FieldsToggle.Value := !FieldsToggle.Value)
+
+; Field delay: shown value with - / + buttons (the window never takes keyboard focus,
+; so a typed box wouldn't work). Not remembered between restarts.
+DelayText := MammoGui.Add("Text", "x10 y+8 w170", "Delay between fields: " StepDelay " ms")
+DelayDown := MammoGui.Add("Button", "x+5 yp-4 w28 -Tabstop", "-")
+DelayUp   := MammoGui.Add("Button", "x+4 yp w28 -Tabstop", "+")
+ButtonActions[DelayDown.Hwnd] := (*) => ChangeDelay(-DelayStep)
+ButtonActions[DelayUp.Hwnd]   := (*) => ChangeDelay(DelayStep)
+
+; Reset button: replaces the whole report with the template (asks first)
+ResetBtn := MammoGui.Add("Button", "x10 y+10 w" ColW " -Tabstop", "Reset report")
+ButtonActions[ResetBtn.Hwnd] := ResetReport
+
+; Help button: shows a short summary of how the script works
+HelpBtn := MammoGui.Add("Button", "x+10 yp w" ColW " -Tabstop", "Help")
+ButtonActions[HelpBtn.Hwnd] := ShowHelp
+
+; Check for updates button (manual check)
+CheckBtn := MammoGui.Add("Button", "x+10 yp w" ColW " -Tabstop", "Check for updates")
+ButtonActions[CheckBtn.Hwnd] := (*) => CheckForUpdate(true)
+
+; Update status line and Update button (bottom right, small)
+MammoGui.SetFont("s8 c606060")
+UpdateStatus := MammoGui.Add("Text", "x10 y+10 w" RowW " Right", "Checking for updates...")
+MammoGui.SetFont("norm cDefault")
+UpdateBtn := MammoGui.Add("Button", "x" (10 + RowW - ColW) " y+4 w" ColW " -Tabstop Hidden", "Update script")
+ButtonActions[UpdateBtn.Hwnd] := InstallUpdate
+
+; Size the window explicitly so the hidden Update button still has room when it appears
+UpdateBtn.GetPos(, &uy, , &uh)
+MammoGui.Show("NoActivate w" (RowW + 20) " h" (uy + uh + 10))
+SetTimer(() => CheckForUpdate(false), -500)   ; check once, right after the window appears
+
+; ============================================================
+;  BUTTON CLICK HANDLING
+; ============================================================
+; Clicks are caught directly instead of relying on Windows' normal button
+; behavior, which was unreliable in a window that never takes focus.
+; Mouse down is swallowed (button never takes focus); mouse up runs the action.
+Busy := false
+SuppressErrors := false            ; true during a button's first try (see FillExam)
+OnMessage(0x0201, OnButtonDown)    ; WM_LBUTTONDOWN
+OnMessage(0x0203, OnButtonDown)    ; WM_LBUTTONDBLCLK
+OnMessage(0x0202, OnButtonUp)      ; WM_LBUTTONUP
+
+OnButtonDown(wParam, lParam, msg, hwnd) {
+    global ButtonActions
+    if ButtonActions.Has(hwnd)
+        return 0
+}
+
+OnButtonUp(wParam, lParam, msg, hwnd) {
+    global ButtonActions
+    if !ButtonActions.Has(hwnd)
+        return
+    SetTimer(RunButton.Bind(hwnd), -1)   ; run outside the message handler
+    return 0
+}
+
+RunButton(hwnd) {
+    global ButtonActions, Busy
+    if Busy {
+        ToolTip("Still working - click ignored")
+        SetTimer(() => ToolTip(), -1500)
+        return
+    }
+    Busy := true
+    ToolTip("Working...")
+    try ButtonActions[hwnd]()
+    finally {
+        Busy := false
+        ToolTip()
+    }
+}
+
+ShowError(text) {
+    global SuppressErrors
+    if SuppressErrors              ; first try of a button: no message, the button retries instead
+        return
+    MsgBox(text, "Screening Mammo", 0x40000)   ; 0x40000 = always on top
+}
+
+; ============================================================
+;  FILL THE REPORT FOR ONE BUTTON
+; ============================================================
+; Order: all pick lists first (density, risk, assessment, recommendation),
+; then the free text fields: findings, then comparison (from Epic) last.
+FillExam(row, densityChoice, riskChoice, *) {
+    global SuppressErrors
+    ; First try: errors are not shown. If any step fails, quietly start over once.
+    SuppressErrors := true
+    ok := false
+    try ok := FillExamOnce(row, densityChoice, riskChoice)
+    catch
+        ok := false                ; any unexpected error on the first try also triggers the retry
+    finally SuppressErrors := false
+    if ok
+        return
+    ShowNote("Retrying...")
+    FillExamOnce(row, densityChoice, riskChoice)   ; second try: errors are shown
+}
+
+; One full pass through the report. Returns true if every step worked.
+FillExamOnce(row, densityChoice, riskChoice) {
+    global DensityField, RiskField, FindingsField, AssessmentField, RecField, EpicToggle
+    if !FillPickList(DensityField, densityChoice)
+        return false
+    if !FillPickList(RiskField, riskChoice)
+        return false
+    if !FillPickList(AssessmentField, row.Assessment)
+        return false
+    if (row.Rec != "") && !FillPickList(RecField, row.Rec)
+        return false
+    if (row.Findings != "") && !FillTextField(FindingsField, row.Findings)
+        return false
+    if EpicToggle.Value && !FillComparison()
+        return false
+    return true
+}
+
+; ============================================================
+;  COMPARISON FIELD FROM EPIC
+; ============================================================
+; Reads Epic for the most recent exam with "MAM" in its name and pastes
+; "Prior exam(s) most recently dated MM/DD/YYYY." into the comparison field.
+; If nothing is found, the field is left unchanged and a note is shown.
+FillComparison() {
+    global ComparisonField
+    lastDate := GetLastMammoDate()
+    if (lastDate = "")
+        return true                ; no prior MAM exam: field left alone (not a failure)
+    return FillTextField(ComparisonField, "Prior exam(s) most recently dated " lastDate ".")
+}
+
+; Returns the most recent "MAM" exam date from Epic as MM/DD/YYYY, or "" if none.
+GetLastMammoDate() {
+    global EpicMatch, EpicExamClass, EpicDatePrefix, EpicExamWord
+
+    epicHwnd := WinExist(EpicMatch)
+    if !epicHwnd {
+        ShowNote("Epic not found - comparison not filled.")
+        return ""
+    }
+
+    ; Collect exam names and dates (with their on-screen positions)
+    exams := [], dates := []
+    try {
+        for el in UIA.ElementFromHandle(epicHwnd).FindElements({Type: "Text"}) {
+            name := el.Name
+            if (SubStr(name, 1, StrLen(EpicDatePrefix)) = EpicDatePrefix)
+                dates.Push({Text: name, Loc: el.Location})
+            else if InStr(el.ClassName, EpicExamClass)
+                exams.Push({Text: name, Loc: el.Location})
+        }
+    } catch {
+        ShowNote("Could not read Epic - comparison not filled.")
+        return ""
+    }
+
+    ; Pair each date with the exam name on the same line, just to its left,
+    ; and keep the most recent one whose exam name contains "MAM".
+    bestKey := "", bestDate := ""
+    for d in dates {
+        exam := 0
+        for e in exams {
+            sameLine := Abs(e.Loc.y - d.Loc.y) <= 10
+            if sameLine && (e.Loc.x < d.Loc.x) && (!exam || e.Loc.x > exam.Loc.x)
+                exam := e          ; closest exam name to the left of the date
+        }
+        if !exam || !InStr(exam.Text, EpicExamWord)    ; InStr ignores capitalization
+            continue
+        if !RegExMatch(d.Text, "(\d{1,2})/(\d{1,2})/(\d{4})", &m)
+            continue
+        key := m[3] Format("{:02}", m[1]) Format("{:02}", m[2])   ; YYYYMMDD for comparing
+        if (bestKey = "" || key > bestKey)
+            bestKey := key, bestDate := m[0]
+    }
+
+    if (bestDate = "")
+        ShowNote("No prior MAM exam found in Epic - comparison not filled.")
+    return bestDate
+}
+
+; Short note near the mouse that disappears on its own (doesn't block anything)
+ShowNote(text) {
+    ToolTip(text, , , 2)
+    SetTimer(() => ToolTip(, , , 2), -4000)
+}
+
+; ============================================================
+;  FILL A PICK LIST FIELD
+; ============================================================
+; 1. Invoke the field name -> PowerScribe moves to the field and shows its choices
+; 2. Wait for the choice to appear, then invoke it
+; Returns true on success, false on failure.
+FillPickList(fieldName, choiceName) {
+    global PSMatch, StepDelay
+
+    hwnd := WinExist(PSMatch)
+    if !hwnd {
+        ShowError("PowerScribe window not found.")
+        return false
+    }
+
+    try {
+        psEl := UIA.ElementFromHandle(hwnd)
+        GetField(hwnd, psEl, fieldName).InvokePattern.Invoke()
+    } catch {
+        ShowError('Could not find field "' fieldName '".`n`nCheck that "Fields" is selected in the PowerScribe sidebar.')
+        return false
+    }
+
+    try {
+        choiceEl := psEl.WaitElement({Type: "ListItem", Name: choiceName}, 2000)
+        if !choiceEl
+            throw Error()
+        choiceEl.InvokePattern.Invoke()
+    } catch {
+        ShowError('Could not find choice "' choiceName '" for "' fieldName '".')
+        return false
+    }
+    Sleep(StepDelay)               ; let PowerScribe finish before the next field
+    return true
+}
+
+; ============================================================
+;  FILL A FREE TEXT FIELD
+; ============================================================
+; 1. Bring PowerScribe forward (needed for pasting)
+; 2. Invoke the field name -> PowerScribe moves to the field and highlights its text
+; 3. Put keyboard focus in the report text
+; 4. Wait until the field's text is highlighted
+; 5. Paste the new text over it, then restore the clipboard
+; Returns true on success, false on failure.
+FillTextField(fieldName, newText) {
+    global PSMatch
+
+    hwnd := WinExist(PSMatch)
+    if !hwnd {
+        ShowError("PowerScribe window not found.")
+        return false
+    }
+
+    WinActivate(hwnd)
+    if !WinWaitActive(hwnd, , 2) {
+        ShowError("Could not bring PowerScribe to the front.")
+        return false
+    }
+
+    try {
+        psEl := UIA.ElementFromHandle(hwnd)
+        rtb := psEl.FindElement({AutomationId: "rtbReport"})
+    } catch {
+        ShowError("Could not find the report text.")
+        return false
+    }
+    prevSel := GetSelectedText(rtb)    ; what is highlighted before we move
+
+    try {
+        GetField(hwnd, psEl, fieldName).InvokePattern.Invoke()
+    } catch {
+        ShowError('Could not find field "' fieldName '".`n`nCheck that "Fields" is selected in the PowerScribe sidebar.')
+        return false
+    }
+    Sleep(300)                     ; let PowerScribe move to the field
+
+    ; Invoking the field leaves keyboard focus in the sidebar, so put focus
+    ; back in the report text before pasting.
+    try {
+        rtb.SetFocus()
+    } catch {
+        ShowError("Could not put focus in the report text.")
+        return false
+    }
+
+    ; Don't paste until the highlighted text has changed to the new field's text
+    ; (up to 2 s). Otherwise the paste could land in the previous field.
+    highlighted := false
+    Loop 20 {
+        curSel := GetSelectedText(rtb)
+        if (Trim(curSel) != "") && (curSel != prevSel) {
+            highlighted := true
+            break
+        }
+        Sleep(100)
+    }
+    if !highlighted {
+        ShowError('The "' fieldName '" text was not highlighted, so nothing was pasted.')
+        return false
+    }
+    Sleep(100)
+
+    savedClip := ClipboardAll()
+    A_Clipboard := ""
+    A_Clipboard := newText
+    if !ClipWait(1) {
+        A_Clipboard := savedClip
+        ShowError("Could not copy text to the clipboard.")
+        return false
+    }
+    Send("^v")
+    Sleep(300)                     ; let the paste finish before restoring the clipboard
+    A_Clipboard := savedClip
+    return true
+}
+
+; Returns the currently highlighted text in the report ("" if none or unreadable).
+GetSelectedText(rtb) {
+    try {
+        sel := rtb.TextPattern.GetSelection()
+        if (sel.Length > 0)
+            return sel[1].GetText()
+    }
+    return ""
+}
+
+; ============================================================
+;  RESET REPORT TO TEMPLATE
+; ============================================================
+; 1. Ask for confirmation
+; 2. Clear the pick list fields (Density, TC, Assessment, Recommendation)
+; 3. Select all report text
+; 4. Open Insert > AutoText > AutoText (Alt+I, Shift+U, Shift+U)
+; 5. Read the open menus with OCR, find "RG Screening Mammo [P]", click it
+; If the template can't be found, the menus are closed and nothing changes.
+ResetReport(*) {
+    global PSMatch, DensityField, RiskField, AssessmentField, RecField
+
+    if MsgBox("Reset the report to the RG Screening Mammo [P] template?`n`nThis replaces everything in the report.",
+              "Screening Mammo Helper", "YesNo Icon! Default2 262144") != "Yes"   ; 262144 = always on top
+        return
+
+    hwnd := WinExist(PSMatch)
+    if !hwnd {
+        ShowError("PowerScribe window not found.")
+        return
+    }
+    pid := WinGetPID(hwnd)
+
+    WinActivate(hwnd)
+    if !WinWaitActive(hwnd, , 2) {
+        ShowError("Could not bring PowerScribe to the front.")
+        return
+    }
+
+    try {
+        psEl := UIA.ElementFromHandle(hwnd)
+        rtb := psEl.FindElement({AutomationId: "rtbReport"})
+    } catch {
+        ShowError("Could not find the report text.")
+        return
+    }
+
+    ; Clear the pick lists first. PowerScribe remembers pick list choices when the
+    ; template is inserted again, but a cleared (Delete) field stays cleared.
+    for fieldName in [DensityField, RiskField, AssessmentField, RecField]
+        ClearField(hwnd, psEl, rtb, fieldName)
+
+    ; Select all report text
+    try {
+        rtb.SetFocus()
+    } catch {
+        ShowError("Could not put focus in the report text.")
+        return
+    }
+    Sleep(100)
+    Send("^a")
+    Sleep(200)
+
+    ; Open Insert > AutoText > AutoText
+    Send("!i")
+    Sleep(300)
+    Send("+u")
+    Sleep(300)
+    Send("+u")
+    Sleep(600)
+
+    pick := FindTemplateOnScreen(hwnd, pid)
+    if !pick {
+        Send("{Esc 3}")            ; close the menus
+        ShowError("Could not find the RG Screening Mammo [P] template in the list, so it was not inserted.`n`nThe pick list fields may already have been cleared.")
+        return
+    }
+
+    CoordMode("Mouse", "Screen")
+    MouseGetPos(&mx, &my)
+    Click(pick.X, pick.Y)          ; click the template name
+    MouseMove(mx, my, 0)           ; put the mouse back
+}
+
+; OCRs PowerScribe's open pop-up menus and returns the screen position {X, Y}
+; of the template to click, or 0 if it can't be chosen.
+FindTemplateOnScreen(mainHwnd, pid) {
+    global TemplateRegex, TemplateLetter
+
+    found := []
+    for w in WinGetList("ahk_pid " pid) {
+        if (w = mainHwnd)
+            continue               ; skip the main window (contains the report)
+        WinGetPos(&px, &py, &pw, &ph, w)
+        try res := OCR.FromRect(px, py, pw, ph, {scale: 2})   ; screen coordinates
+        catch
+            continue
+        for line in res.Lines {
+            if RegExMatch(line.Text, TemplateRegex, &m) {
+                wd := line.Words[1]
+                found.Push({Letter: StrUpper(m[1]), X: wd.x + wd.w // 2, Y: wd.y + wd.h // 2})
+            }
+        }
+    }
+
+    ; The one read as "P"; backup = the upper of exactly two matches
+    letterMatches := []
+    for c in found
+        if (c.Letter = TemplateLetter)
+            letterMatches.Push(c)
+    if (letterMatches.Length = 1)
+        return letterMatches[1]
+    if (found.Length = 2)
+        return (found[1].Y < found[2].Y) ? found[1] : found[2]
+    return 0
+}
+
+; ============================================================
+;  HELP
+; ============================================================
+HelpText := "
+(
+SCREENING MAMMO HELPER
+
+BUTTONS
+- Each button fills: Breast Density, TC (risk), Breast Assessment, and Recommendation.
+- Row = exam result:
+    NEGATIVE: Assessment 1, Screening Mamm Bilat 1 Year
+    Benign - BIR 2: Assessment 2, Screening Mamm Bilat 1 Year
+    Needs more imaging - BIR 0: Assessment 0, Recommendation left at default
+- Column = risk (Average / High / No risk calculation).
+- Button = breast density (Fatty / Scattered / Hetero / Extreme).
+- Findings are never changed. Fill them in yourself.
+
+FILL COMPARISON DATE FROM EPIC (checkbox)
+- When checked, the script finds the most recent prior exam in Epic with `"MAM`" in its name and writes `"Prior exam(s) most recently dated MM/DD/YYYY.`" in Comparison.
+- If none is found, Comparison is left alone.
+- Epic must be open to the patient. Uncheck it if it causes problems.
+- The `"Relevant Priors`" section in Epic must be wide enough that each exam name and its date are on the same line. If it's too narrow, the date wraps to a new line and won't be found. Use the screen in landscape orientation (preferred), or widen the `"Relevant Priors`" section yourself.
+
+AUTO-RECOVER FROM FIELDS ERROR (checkbox)
+- When checked, if a field can't be found (usually because `"Fields`" in the PowerScribe sidebar got de-selected), the script clicks `"Fields`" and tries again.
+- PowerScribe must be visible on screen for this to work.
+- Don't place the Helper window over PowerScribe's left sidebar, and don't make the PowerScribe window very narrow, or the `"Fields`" button may not be found.
+
+DELAY BETWEEN FIELDS (- / + buttons)
+- How long the script pauses after filling each field, so PowerScribe can finish before the next field starts.
+- Default is 200 ms. Each click of - or + changes it by 100 ms (range 100 to 2000 ms).
+- Raise it if fields get filled incorrectly or skipped. Lower it if everything works and you want it faster.
+- It resets to 200 ms when the script restarts.
+
+UPDATES
+- When the script starts, it checks GitHub once for a newer version. The result is shown in small text at the bottom right, with the date and time of the check.
+- `"Check for updates`" checks again at any time.
+- If a newer version is available, an `"Update script`" button appears. It asks first, keeps a backup of the current script (.bak), installs the new version, and restarts the script.
+
+RESET REPORT
+- Clears Breast Density, TC, Breast Assessment, and Recommendation, then replaces the whole report with the RG Screening Mammo [P] template (asks first).
+- Don't move the mouse or type while it runs.
+- The AutoText template list must be fully visible on screen. Don't let the Helper window cover it.
+
+TIPS
+- The `"Fields`" button in PowerScribe's left sidebar must be selected. It sometimes gets de-selected on its own. With `"Auto-recover from fields error`" checked, the script turns it back on. Otherwise, select `"Fields`" yourself and click the helper button again.
+- If a field can't be found or a step fails, the script automatically waits up to 2 seconds, then starts the whole button over once (you'll see `"Retrying...`"). An error is shown only if the second try also fails.
+- If you still get an error, click the helper button again. If that doesn't work, reset the report and try again.
+- Always review the report before signing. The script never signs.
+- Wait for `"Working...`" to disappear before clicking again.
+- If fields get filled incorrectly or skipped, raise `"Delay between fields`" with the + button (100 ms steps). It resets to 200 ms when the script restarts.
+- Win+Alt+Esc closes the script.
+)"
+
+ShowHelp(*) {
+    global HelpText, MammoGui
+    HelpGui := Gui("+AlwaysOnTop +Owner" MammoGui.Hwnd, "Screening Mammo Helper - Help")
+    HelpGui.SetFont("s10")
+    HelpGui.Add("Edit", "w560 h420 ReadOnly -WantReturn", HelpText)
+    closeBtn := HelpGui.Add("Button", "w80 Default", "Close")
+    closeBtn.OnEvent("Click", (*) => HelpGui.Destroy())
+    HelpGui.OnEvent("Close", (*) => HelpGui.Destroy())
+    HelpGui.OnEvent("Escape", (*) => HelpGui.Destroy())
+    HelpGui.Show()
+    closeBtn.Focus()               ; so the help text isn't shown all highlighted
+}
+
+; ============================================================
+;  FIELD LOOKUP WITH "FIELDS" AUTO-RECOVERY
+; ============================================================
+; Returns the field-name list item, waiting up to 2 s for it. If it still isn't found
+; and auto-recovery is on, clicks "Fields" in the sidebar and waits up to 2 s more.
+; Throws if not found.
+GetField(hwnd, psEl, fieldName) {
+    global FieldsToggle
+    ; PowerScribe briefly refreshes its field list after each choice, so wait up to 2 s
+    try {
+        el := psEl.WaitElement({Type: "ListItem", Name: fieldName}, 2000)
+        if el
+            return el
+    }
+    if !FieldsToggle.Value || !RecoverFields(hwnd)
+        throw Error("Field not found")
+    el := psEl.WaitElement({Type: "ListItem", Name: fieldName}, 2000)
+    if !el
+        throw Error("Field not found")
+    return el
+}
+
+; Finds the "Fields (16)" sidebar button in the left part of the PowerScribe window
+; with OCR and clicks it. Returns true if it clicked.
+; When Fields is ON, "Fields (16)" shows twice (button + field list header), so the
+; script only clicks when exactly ONE is found - it never turns Fields off by mistake.
+RecoverFields(hwnd) {
+    WinActivate(hwnd)
+    if !WinWaitActive(hwnd, , 2)
+        return false
+    Sleep(200)
+
+    WinGetPos(&wx, &wy, &ww, &wh, hwnd)
+    try res := OCR.FromRect(wx, wy, ww // 3, wh, {scale: 2})   ; left third of the window
+    catch
+        return false
+
+    targets := []
+    for line in res.Lines {
+        ; "Fields" optionally followed by a count, e.g. "Fields (16)"
+        if !RegExMatch(line.Text, "i)^\W*Fields\s*(\(\s*\d*\s*\)?)?\s*$")
+            continue
+        for wd in line.Words
+            if InStr(wd.Text, "Fields") {
+                targets.Push(wd)
+                break
+            }
+    }
+    if (targets.Length != 1)
+        return false
+
+    wd := targets[1]
+    CoordMode("Mouse", "Screen")
+    MouseGetPos(&mx, &my)
+    Click(wd.x + wd.w // 2, wd.y + wd.h // 2)
+    MouseMove(mx, my, 0)
+    ShowNote('"Fields" was off - turned it back on.')
+    Sleep(500)
+    return true
+}
+
+; Moves to a pick list field and presses Delete to clear it (used by Reset).
+; If the field's text never gets highlighted (e.g. it is already blank), it is skipped.
+ClearField(hwnd, psEl, rtb, fieldName) {
+    global StepDelay
+    prevSel := GetSelectedText(rtb)
+    try GetField(hwnd, psEl, fieldName).InvokePattern.Invoke()
+    catch
+        return
+    Sleep(300)
+    try rtb.SetFocus()
+    catch
+        return
+    Loop 10 {
+        curSel := GetSelectedText(rtb)
+        if (Trim(curSel) != "") && (curSel != prevSel) {
+            Send("{Delete}")
+            Sleep(StepDelay)
+            return
+        }
+        Sleep(100)
+    }
+}
+
+; Changes the delay between fields (from the - / + buttons)
+ChangeDelay(delta) {
+    global StepDelay, DelayMin, DelayMax, DelayText
+    StepDelay := Max(DelayMin, Min(DelayMax, StepDelay + delta))
+    DelayText.Value := "Delay between fields: " StepDelay " ms"
+}
+
+; ============================================================
+;  UPDATES
+; ============================================================
+; Reads version.txt from GitHub and compares it with AppVersion. Shows the result
+; in the status line and shows/hides the "Update script" button.
+CheckForUpdate(manual) {
+    global AppVersion, UpdateBaseUrl, UpdateBranch, UpdateStatus, UpdateBtn, RemoteVersion
+
+    UpdateStatus.Value := "Checking for updates..."
+    stamp := FormatTime(, "MM/dd/yyyy h:mm tt")
+    branchTag := (UpdateBranch = "main") ? "" : "[" UpdateBranch "] "
+
+    remoteVer := Trim(HttpGet(UpdateBaseUrl "version.txt?nocache=" A_TickCount), " `t`r`n")
+    if !RegExMatch(remoteVer, "^\d+(\.\d+)*$") {
+        RemoteVersion := ""
+        UpdateBtn.Visible := false
+        UpdateStatus.Value := branchTag "Couldn't check for updates as of " stamp
+        return
+    }
+
+    if (CompareVersions(remoteVer, AppVersion) > 0) {
+        RemoteVersion := remoteVer
+        UpdateStatus.Value := branchTag "New version " remoteVer " available as of " stamp
+        UpdateBtn.Visible := true
+    } else {
+        RemoteVersion := ""
+        UpdateBtn.Visible := false
+        UpdateStatus.Value := branchTag "No updates available as of " stamp
+    }
+}
+
+; "Update script" button: download, check, back up, swap in, restart.
+InstallUpdate(*) {
+    global AppVersion, UpdateBaseUrl, GitHubScript, RemoteVersion
+
+    if (RemoteVersion = "")
+        return
+    if MsgBox("Update the script from version " AppVersion " to " RemoteVersion "?`n`nThe script will restart.",
+              "Screening Mammo Helper", "YesNo Icon? 262144") != "Yes"   ; 262144 = always on top
+        return
+
+    newCode := HttpGet(UpdateBaseUrl GitHubScript "?nocache=" A_TickCount)
+
+    ; Safety checks: must be a real copy of this script carrying the advertised version.
+    ; Blocks saving an error page, an empty file, or a release where version.txt was
+    ; bumped but AppVersion wasn't.
+    verPattern := 'm)^\s*AppVersion\s*:=\s*"' StrReplace(RemoteVersion, ".", "\.") '"'
+    if !InStr(newCode, "@@MAMMO-AUTOUPDATE@@") || !RegExMatch(newCode, verPattern) {
+        MsgBox("Version " RemoteVersion " is posted, but the downloaded script failed its safety check, so nothing was changed.",
+               "Screening Mammo Helper", 262144)
+        return
+    }
+
+    tmp := A_ScriptFullPath ".new"
+    bak := A_ScriptFullPath ".bak"
+    try {
+        if FileExist(tmp)
+            FileDelete(tmp)
+        FileAppend(newCode, tmp, "UTF-8")
+        FileCopy(A_ScriptFullPath, bak, true)     ; keep the last working copy
+        FileMove(tmp, A_ScriptFullPath, true)     ; swap in the new version
+    } catch as e {
+        MsgBox("Update to " RemoteVersion " failed: " e.Message "`n`nThe current version was kept.",
+               "Screening Mammo Helper", 262144)
+        return
+    }
+
+    ShowNote("Updated to " RemoteVersion " - restarting...")
+    Sleep(1500)
+    Reload()
+}
+
+; Downloads a text file. Returns "" on any failure.
+HttpGet(url) {
+    try {
+        req := ComObject("WinHttp.WinHttpRequest.5.1")
+        req.Open("GET", url, false)
+        req.SetRequestHeader("Cache-Control", "no-cache")
+        req.SetTimeouts(5000, 5000, 10000, 10000)
+        req.Send()
+        return (req.Status = 200) ? req.ResponseText : ""
+    } catch {
+        return ""
+    }
+}
+
+; Compares version strings like "0.2.0": 1 if a > b, -1 if a < b, 0 if equal.
+CompareVersions(a, b) {
+    pa := StrSplit(a, "."), pb := StrSplit(b, ".")
+    Loop Max(pa.Length, pb.Length) {
+        x := (A_Index <= pa.Length) ? Integer(pa[A_Index]) : 0
+        y := (A_Index <= pb.Length) ? Integer(pb[A_Index]) : 0
+        if (x != y)
+            return (x > y) ? 1 : -1
+    }
+    return 0
+}

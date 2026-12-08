@@ -1,0 +1,9 @@
+# Mac Finder files
+.DS_Store
+
+# Created by the updater on each computer
+*.bak
+*.new
+
+# Per-computer settings (e.g. Branch=dev for testers)
+Mammo-Buttons.ini
