@@ -80,7 +80,7 @@ The status line then starts with "[dev]". Delete the file to go back to released
 
 ## Third-party libraries
 
-This script uses two libraries by Descolada, both under the MIT License. Their license texts are included in this repository (`LICENSE-UIA-v2.txt` and `LICENSE-OCR.txt`).
+This script uses two libraries by Descolada, both under the MIT License. Their license texts are included in this repository in the `third-party-licenses` folder.
 
 - **UIA-v2:** https://github.com/Descolada/UIA-v2
 - **OCR:** https://github.com/Descolada/OCR
