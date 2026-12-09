@@ -4,7 +4,7 @@
 #Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
-AppVersion := "0.1.5"              ; shown at the bottom right of the window. On every release, bump this
+AppVersion := "0.1.6"              ; shown at the bottom right of the window. On every release, bump this
                                    ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
@@ -227,6 +227,11 @@ VersionText := MammoGui.Add("Text", "x10 y+2 w" RowW " Right", "v" AppVersion)  
 MammoGui.SetFont("norm cDefault")
 UpdateBtn := MammoGui.Add("Button", "x" (10 + RowW - HalfW) " y+4 w" HalfW " -Tabstop Hidden", "Update script")
 ButtonActions[UpdateBtn.Hwnd] := InstallUpdate
+
+; "Return to main" button (bottom left): only for testers following another branch
+; (e.g. Branch=dev in the ini). Switches back to the released version, even if older.
+ReturnBtn := MammoGui.Add("Button", "x10 yp w" HalfW " -Tabstop" (UpdateBranch = "main" ? " Hidden" : ""), "Return to main")
+ButtonActions[ReturnBtn.Hwnd] := ReturnToMain
 
 ; Size the window explicitly so the hidden Update button still has room when it appears.
 ; The width includes room for the scroll bar, so nothing is covered when it appears.
@@ -787,6 +792,7 @@ UPDATES
 - `"Check for updates`" checks again at any time. If a check fails, the status line shows a short error code; clicking `"Check for updates`" also shows the full error message.
 - If updates can't be checked, the hospital firewall may be blocking GitHub. Open https://raw.githubusercontent.com/jz99qc/Mammo-PS-GUI/main/Mammo-Buttons-version.txt in your browser, accept the firewall warning, then click `"Check for updates`" again.
 - If a newer version is available, an `"Update script`" button appears. It asks first, keeps a backup of the current script (.bak), installs the new version, and restarts the script.
+- Testers only: when the script follows a test branch (set in Mammo-Buttons.ini), a `"Return to main`" button appears at the bottom left. It asks first, then switches back to the released version (even if it is older), keeps a backup (.bak), and restarts the script.
 
 RESET REPORT
 - Clears Breast Density, TC, Breast Assessment, and Recommendation, then replaces the whole report with the RG Screening Mammo [P] template (asks first).
@@ -943,43 +949,76 @@ CheckForUpdate(manual) {
     }
 }
 
-; "Update script" button: download, check, back up, swap in, restart.
+; "Update script" button: asks, then installs the newer version from the current branch.
 InstallUpdate(*) {
-    global AppVersion, UpdateBaseUrl, GitHubScript, RemoteVersion
+    global AppVersion, UpdateBaseUrl, RemoteVersion
 
     if (RemoteVersion = "")
         return
     if MsgBox("Update the script from version " AppVersion " to " RemoteVersion "?`n`nThe script will restart.",
               "Screening Mammo Helper", "YesNo Icon? 262144") != "Yes"   ; 262144 = always on top
         return
+    InstallScript(UpdateBaseUrl, RemoteVersion)
+}
 
-    newCode := HttpGet(UpdateBaseUrl GitHubScript "?nocache=" A_TickCount)
+; "Return to main" button: asks, then installs the released version from main (even if
+; it is older than this one) and sets Branch=main in the ini so it stays there.
+ReturnToMain(*) {
+    global AppVersion, GitHubUser, GitHubRepo, UpdateBranch, HttpErrorFull
+
+    mainUrl := "https://raw.githubusercontent.com/" GitHubUser "/" GitHubRepo "/main/"
+    mainVer := Trim(HttpGet(mainUrl "Mammo-Buttons-version.txt?nocache=" A_TickCount), " `t`r`n")
+    if !RegExMatch(mainVer, "^\d+(\.\d+)*$") {
+        MsgBox("Couldn't read the released version from GitHub, so nothing was changed.`n`n" HttpErrorFull,
+               "Screening Mammo Helper", 262144)
+        return
+    }
+    if MsgBox("Switch from test version " AppVersion " (" UpdateBranch ") back to the released version " mainVer "?`n`nThe script will restart.",
+              "Screening Mammo Helper", "YesNo Icon? 262144") != "Yes"
+        return
+    InstallScript(mainUrl, mainVer, "main")
+}
+
+; Downloads the script for version `version` from baseUrl, checks it, keeps a backup
+; (.bak), swaps it in and restarts. If newBranch is given, the ini's Branch is set to it
+; first (and put back if the swap fails).
+InstallScript(baseUrl, version, newBranch := "") {
+    global GitHubScript, SettingsFile, UpdateBranch
+
+    newCode := HttpGet(baseUrl GitHubScript "?nocache=" A_TickCount)
 
     ; Safety checks: must be a real copy of this script carrying the advertised version.
     ; Blocks saving an error page, an empty file, or a release where Mammo-Buttons-version.txt was
     ; bumped but AppVersion wasn't.
-    verPattern := 'm)^\s*AppVersion\s*:=\s*"' StrReplace(RemoteVersion, ".", "\.") '"'
+    verPattern := 'm)^\s*AppVersion\s*:=\s*"' StrReplace(version, ".", "\.") '"'
     if !InStr(newCode, "@@MAMMO-AUTOUPDATE@@") || !RegExMatch(newCode, verPattern) {
-        MsgBox("Version " RemoteVersion " is posted, but the downloaded script failed its safety check, so nothing was changed.",
+        MsgBox("Version " version " is posted, but the downloaded script failed its safety check, so nothing was changed.",
                "Screening Mammo Helper", 262144)
         return
     }
 
     tmp := A_ScriptFullPath ".new"
     bak := A_ScriptFullPath ".bak"
+    branchChanged := false
     try {
         if FileExist(tmp)
             FileDelete(tmp)
         FileAppend(newCode, tmp, "UTF-8")
+        if (newBranch != "") {
+            IniWrite(newBranch, SettingsFile, "Update", "Branch")
+            branchChanged := true
+        }
         FileCopy(A_ScriptFullPath, bak, true)     ; keep the last working copy
         FileMove(tmp, A_ScriptFullPath, true)     ; swap in the new version
     } catch as e {
-        MsgBox("Update to " RemoteVersion " failed: " e.Message "`n`nThe current version was kept.",
+        if branchChanged
+            try IniWrite(UpdateBranch, SettingsFile, "Update", "Branch")   ; undo the branch change
+        MsgBox("Installing version " version " failed: " e.Message "`n`nThe current version was kept.",
                "Screening Mammo Helper", 262144)
         return
     }
 
-    ShowNote("Updated to " RemoteVersion " - restarting...")
+    ShowNote("Installed version " version " - restarting...")
     Sleep(1500)
     Reload()
 }

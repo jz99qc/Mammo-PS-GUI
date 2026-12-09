@@ -76,7 +76,7 @@ Branch=dev
 
 The status line then starts with "[dev]".
 
-To go back to released versions, delete the file. The updater never installs an older version, so if your development version is newer than the latest release, also download `Mammo-Buttons.ahk` from this page by hand and replace your copy.
+To go back to released versions, click **Return to main** at the bottom left of the window. It asks first, installs the released version (even if it is older), sets `Branch=main` in the settings file, and restarts.
 
 ---
 
