@@ -4,7 +4,7 @@
 #Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
-AppVersion := "0.1.3"              ; shown in the window title. On every release, bump this
+AppVersion := "0.1.4"              ; shown in the window title. On every release, bump this
                                    ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
@@ -220,10 +220,9 @@ ButtonActions[HelpBtn.Hwnd] := ShowHelp
 CheckBtn := MammoGui.Add("Button", "x10 y+6 w" RowW " -Tabstop", "Check for updates")
 ButtonActions[CheckBtn.Hwnd] := (*) => CheckForUpdate(true)
 
-; Update status line (2 lines tall, since longer messages wrap) and Update button
-; (bottom right, small)
+; Update status line (one short line) and Update button (bottom right, small)
 MammoGui.SetFont("s8 c606060")
-UpdateStatus := MammoGui.Add("Text", "x10 y+10 w" RowW " r2 Right", "Checking for updates...")
+UpdateStatus := MammoGui.Add("Text", "x10 y+10 w" RowW " Right", "Checking for updates...")
 MammoGui.SetFont("norm cDefault")
 UpdateBtn := MammoGui.Add("Button", "x" (10 + RowW - HalfW) " y+4 w" HalfW " -Tabstop Hidden", "Update script")
 ButtonActions[UpdateBtn.Hwnd] := InstallUpdate
@@ -240,7 +239,7 @@ MaxOuterH := 0, MinOuterH := 0     ; tallest / shortest the window may be dragge
 DpiScale   := A_ScreenDPI / 96      ; GUI units -> screen pixels
 ScrollBarW := SysGet(2)             ; SM_CXVSCROLL, in pixels
 MammoGui.Show("NoActivate w" (RowW + 20 + Round(ScrollBarW / DpiScale)) " h" (uy + uh + 10))
-SetupScrolling(Round((uy + uh + 10) * DpiScale))
+SetupScrolling(Round((uy + uh + 10) * DpiScale), Round((RowW + 20) * DpiScale))
 SetTimer(() => CheckForUpdate(false), -500)   ; check once, right after the window appears
 
 ; ============================================================
@@ -249,20 +248,30 @@ SetTimer(() => CheckForUpdate(false), -500)   ; check once, right after the wind
 ; AutoHotkey windows don't scroll on their own, so this moves the controls up/down
 ; with ScrollWindow and keeps the scroll bar in step. All values are screen pixels.
 
-SetupScrolling(contentPx) {
-    global MammoGui, ContentH, FixedOuterW, MaxOuterH, MinOuterH, DpiScale
+; contentPx = full height of the contents; clientPx = width the contents need
+; (left margin + columns + right margin), not counting the scroll bar.
+SetupScrolling(contentPx, clientPx) {
+    global MammoGui, ContentH, FixedOuterW, MaxOuterH, MinOuterH, DpiScale, ScrollBarW
     ContentH := contentPx
+    UpdateScrollBar()                        ; settles whether the bar is showing
+
+    ; Measure the real window: Windows may have shown the scroll bar while the window
+    ; was being created, which throws off the width set by Show.
     WinGetPos(, , &ow, &oh, MammoGui.Hwnd)
     rc := Buffer(16, 0)
     DllCall("GetClientRect", "Ptr", MammoGui.Hwnd, "Ptr", rc)
+    barShown := WinGetStyle(MammoGui.Hwnd) & 0x200000          ; WS_VSCROLL = bar visible
+    frameW := ow - NumGet(rc, 8, "Int") - (barShown ? ScrollBarW : 0)   ; borders only
     frameH := oh - NumGet(rc, 12, "Int")     ; title bar + borders
-    FixedOuterW := ow
+    FixedOuterW := frameW + clientPx + ScrollBarW   ; contents + room for the bar
     MaxOuterH := frameH + ContentH           ; can't be made taller than the contents
     MinOuterH := frameH + Round(100 * DpiScale)
+
     OnMessage(0x0024, OnGetMinMaxInfo)       ; WM_GETMINMAXINFO: limits while dragging an edge
     OnMessage(0x0115, OnVScroll)             ; WM_VSCROLL: scroll bar clicks and drags
     OnMessage(0x020A, OnMouseWheel)          ; WM_MOUSEWHEEL
     MammoGui.OnEvent("Size", OnGuiSize)
+    WinMove(, , FixedOuterW, , MammoGui.Hwnd)   ; apply the exact width
     UpdateScrollBar()
 }
 
@@ -907,7 +916,7 @@ CheckForUpdate(manual) {
     global HttpErrorShort, HttpErrorFull
 
     UpdateStatus.Value := "Checking for updates..."
-    stamp := FormatTime(, "MM/dd/yyyy h:mm tt")
+    stamp := " " Chr(0xB7) " " FormatTime(, "M/d h:mm tt")   ; middle dot + e.g. "12/9 10:30 PM" (short, to fit one line)
     branchTag := (UpdateBranch = "main") ? "" : "[" UpdateBranch "] "
 
     remoteVer := Trim(HttpGet(UpdateBaseUrl "Mammo-Buttons-version.txt?nocache=" A_TickCount), " `t`r`n")
@@ -916,7 +925,7 @@ CheckForUpdate(manual) {
             HttpErrorShort := "bad version file", HttpErrorFull := "The version file didn't contain a version number."
         RemoteVersion := ""
         UpdateBtn.Visible := false
-        UpdateStatus.Value := branchTag "Couldn't check for updates (" HttpErrorShort ") as of " stamp
+        UpdateStatus.Value := branchTag "Error checking (" HttpErrorShort ")"
         if manual
             MsgBox("Couldn't check for updates.`n`n" HttpErrorFull, "Screening Mammo Helper", 262144)
         return
@@ -924,12 +933,12 @@ CheckForUpdate(manual) {
 
     if (CompareVersions(remoteVer, AppVersion) > 0) {
         RemoteVersion := remoteVer
-        UpdateStatus.Value := branchTag "New version " remoteVer " available as of " stamp
+        UpdateStatus.Value := branchTag remoteVer " available" stamp
         UpdateBtn.Visible := true
     } else {
         RemoteVersion := ""
         UpdateBtn.Visible := false
-        UpdateStatus.Value := branchTag "No updates available as of " stamp
+        UpdateStatus.Value := branchTag "Up to date" stamp
     }
 }
 
