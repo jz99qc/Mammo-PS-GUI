@@ -4,7 +4,7 @@
 #Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
-AppVersion := "0.1.2"              ; shown in the window title. On every release, bump this
+AppVersion := "0.1.3"              ; shown in the window title. On every release, bump this
                                    ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
@@ -49,9 +49,9 @@ Densities := [
 RiskField := "TC"
 RiskLevels := [
     ; [column label, pick list choice]
-    ["Average risk",        "average"],
-    ["High risk",           "elevated"],
-    ["No risk calculation", "no calculation"]
+    ["Average", "average"],
+    ["High",    "elevated"],
+    ["No calc", "no calculation"]
 ]
 
 AssessmentField := "Breast Assessment"
@@ -104,7 +104,10 @@ Rows := [
 ; ============================================================
 ; +E0x08000000 = clicking a button does not take focus away from PowerScribe
 ; (No +ToolWindow, so the window has a minimize button and a taskbar button to restore it)
-MammoGui := Gui("+AlwaysOnTop +MinimizeBox +E0x08000000", "Screening Mammo Helper v" AppVersion)
+; +Resize -MaximizeBox: the height can be changed by dragging the top/bottom edge (the
+; width is held fixed, see OnGetMinMaxInfo). +0x200000 (WS_VSCROLL) = vertical scroll bar,
+; shown only when the window is shorter than its contents.
+MammoGui := Gui("+AlwaysOnTop +MinimizeBox +Resize -MaximizeBox +0x200000 +E0x08000000", "Screening Mammo Helper v" AppVersion)
 MammoGui.OnEvent("Close", (*) => ExitApp())
 
 ; Invisible zero-size button, added first, so Windows gives keyboard focus to
@@ -114,12 +117,12 @@ MammoGui.Add("Button", "x0 y0 w0 h0")
 ButtonActions := Map()              ; button handle -> what that button does
 
 ; Look of the most-used row vs. the other rows
-PrimaryStyle := {LabelFont: "bold s12 c006400", HeaderFont: "bold s9", BtnFont: "norm s11", BtnH: 34}
+PrimaryStyle := {LabelFont: "bold s12 c006400", HeaderFont: "bold s9", BtnFont: "norm s10", BtnH: 34}
 OtherStyle   := {LabelFont: "bold s12 c000000", HeaderFont: "bold s8 c808080", BtnFont: "norm s8", BtnH: 22}
 
 HighlightColor := "81C784"          ; medium green box behind Negative / Average risk
 
-ColW := 120
+ColW := 75                         ; width of one risk column
 RowW := ColW * 3 + 20
 rowTop := 10
 for row in Rows {
@@ -203,29 +206,144 @@ DelayUp   := MammoGui.Add("Button", "x+4 yp w28 -Tabstop", "+")
 ButtonActions[DelayDown.Hwnd] := (*) => ChangeDelay(-DelayStep)
 ButtonActions[DelayUp.Hwnd]   := (*) => ChangeDelay(DelayStep)
 
+HalfW := (RowW - 10) // 2           ; width of a half-width button (two per line)
+
 ; Reset button: replaces the whole report with the template (asks first)
-ResetBtn := MammoGui.Add("Button", "x10 y+10 w" ColW " -Tabstop", "Reset report")
+ResetBtn := MammoGui.Add("Button", "x10 y+10 w" HalfW " -Tabstop", "Reset report")
 ButtonActions[ResetBtn.Hwnd] := ResetReport
 
 ; Help button: shows a short summary of how the script works
-HelpBtn := MammoGui.Add("Button", "x+10 yp w" ColW " -Tabstop", "Help")
+HelpBtn := MammoGui.Add("Button", "x+10 yp w" HalfW " -Tabstop", "Help")
 ButtonActions[HelpBtn.Hwnd] := ShowHelp
 
-; Check for updates button (manual check)
-CheckBtn := MammoGui.Add("Button", "x+10 yp w" ColW " -Tabstop", "Check for updates")
+; Check for updates button (manual check), on its own line
+CheckBtn := MammoGui.Add("Button", "x10 y+6 w" RowW " -Tabstop", "Check for updates")
 ButtonActions[CheckBtn.Hwnd] := (*) => CheckForUpdate(true)
 
-; Update status line and Update button (bottom right, small)
+; Update status line (2 lines tall, since longer messages wrap) and Update button
+; (bottom right, small)
 MammoGui.SetFont("s8 c606060")
-UpdateStatus := MammoGui.Add("Text", "x10 y+10 w" RowW " Right", "Checking for updates...")
+UpdateStatus := MammoGui.Add("Text", "x10 y+10 w" RowW " r2 Right", "Checking for updates...")
 MammoGui.SetFont("norm cDefault")
-UpdateBtn := MammoGui.Add("Button", "x" (10 + RowW - ColW) " y+4 w" ColW " -Tabstop Hidden", "Update script")
+UpdateBtn := MammoGui.Add("Button", "x" (10 + RowW - HalfW) " y+4 w" HalfW " -Tabstop Hidden", "Update script")
 ButtonActions[UpdateBtn.Hwnd] := InstallUpdate
 
-; Size the window explicitly so the hidden Update button still has room when it appears
+; Size the window explicitly so the hidden Update button still has room when it appears.
+; The width includes room for the scroll bar, so nothing is covered when it appears.
 UpdateBtn.GetPos(, &uy, , &uh)
-MammoGui.Show("NoActivate w" (RowW + 20) " h" (uy + uh + 10))
+; Scrolling state (see RESIZING AND SCROLLING below), in screen pixels. Must be set
+; before the window is shown.
+ScrollY := 0                       ; how far the contents are scrolled down
+ContentH := 0                      ; full height of the contents (client area)
+FixedOuterW := 0                   ; window width, held fixed while resizing
+MaxOuterH := 0, MinOuterH := 0     ; tallest / shortest the window may be dragged
+DpiScale   := A_ScreenDPI / 96      ; GUI units -> screen pixels
+ScrollBarW := SysGet(2)             ; SM_CXVSCROLL, in pixels
+MammoGui.Show("NoActivate w" (RowW + 20 + Round(ScrollBarW / DpiScale)) " h" (uy + uh + 10))
+SetupScrolling(Round((uy + uh + 10) * DpiScale))
 SetTimer(() => CheckForUpdate(false), -500)   ; check once, right after the window appears
+
+; ============================================================
+;  RESIZING AND SCROLLING (height only)
+; ============================================================
+; AutoHotkey windows don't scroll on their own, so this moves the controls up/down
+; with ScrollWindow and keeps the scroll bar in step. All values are screen pixels.
+
+SetupScrolling(contentPx) {
+    global MammoGui, ContentH, FixedOuterW, MaxOuterH, MinOuterH, DpiScale
+    ContentH := contentPx
+    WinGetPos(, , &ow, &oh, MammoGui.Hwnd)
+    rc := Buffer(16, 0)
+    DllCall("GetClientRect", "Ptr", MammoGui.Hwnd, "Ptr", rc)
+    frameH := oh - NumGet(rc, 12, "Int")     ; title bar + borders
+    FixedOuterW := ow
+    MaxOuterH := frameH + ContentH           ; can't be made taller than the contents
+    MinOuterH := frameH + Round(100 * DpiScale)
+    OnMessage(0x0024, OnGetMinMaxInfo)       ; WM_GETMINMAXINFO: limits while dragging an edge
+    OnMessage(0x0115, OnVScroll)             ; WM_VSCROLL: scroll bar clicks and drags
+    OnMessage(0x020A, OnMouseWheel)          ; WM_MOUSEWHEEL
+    MammoGui.OnEvent("Size", OnGuiSize)
+    UpdateScrollBar()
+}
+
+; Keeps the width fixed and the height between MinOuterH and MaxOuterH
+OnGetMinMaxInfo(wParam, lParam, msg, hwnd) {
+    global MammoGui, FixedOuterW, MaxOuterH, MinOuterH
+    if (hwnd != MammoGui.Hwnd || !FixedOuterW)
+        return
+    NumPut("Int", FixedOuterW, "Int", MinOuterH, lParam, 24)   ; ptMinTrackSize
+    NumPut("Int", FixedOuterW, "Int", MaxOuterH, lParam, 32)   ; ptMaxTrackSize
+    return 0
+}
+
+OnGuiSize(guiObj, minMax, w, h) {
+    if (minMax != -1)              ; ignore minimizing
+        UpdateScrollBar()
+}
+
+; Sets the scroll bar to match the current window height. Windows hides the bar
+; by itself when everything fits.
+UpdateScrollBar() {
+    global MammoGui, ScrollY, ContentH
+    rc := Buffer(16, 0)
+    DllCall("GetClientRect", "Ptr", MammoGui.Hwnd, "Ptr", rc)
+    clientH := NumGet(rc, 12, "Int")
+    maxY := Max(0, ContentH - clientH)
+    if (ScrollY > maxY)            ; window got taller: bring hidden contents back into view
+        ScrollTo(maxY)
+    si := Buffer(28, 0)            ; SCROLLINFO
+    NumPut("UInt", 28, "UInt", 0x7, "Int", 0, "Int", ContentH - 1, "UInt", clientH, "Int", ScrollY, si)   ; SIF_RANGE|SIF_PAGE|SIF_POS
+    DllCall("SetScrollInfo", "Ptr", MammoGui.Hwnd, "Int", 1, "Ptr", si, "Int", true)        ; 1 = SB_VERT
+}
+
+; Scrolls the contents so that position y is at the top of the window
+ScrollTo(y) {
+    global MammoGui, ScrollY, ContentH
+    rc := Buffer(16, 0)
+    DllCall("GetClientRect", "Ptr", MammoGui.Hwnd, "Ptr", rc)
+    y := Max(0, Min(y, ContentH - NumGet(rc, 12, "Int")))
+    if (y = ScrollY)
+        return
+    DllCall("ScrollWindow", "Ptr", MammoGui.Hwnd, "Int", 0, "Int", ScrollY - y, "Ptr", 0, "Ptr", 0)
+    ScrollY := y
+    DllCall("SetScrollPos", "Ptr", MammoGui.Hwnd, "Int", 1, "Int", y, "Int", true)
+}
+
+OnVScroll(wParam, lParam, msg, hwnd) {
+    global MammoGui, ScrollY
+    if (hwnd != MammoGui.Hwnd || lParam != 0)   ; only the window's own scroll bar
+        return
+    rc := Buffer(16, 0)
+    DllCall("GetClientRect", "Ptr", MammoGui.Hwnd, "Ptr", rc)
+    page := NumGet(rc, 12, "Int")
+    line := Round(20 * A_ScreenDPI / 96)
+    switch wParam & 0xFFFF {
+        case 0: ScrollTo(ScrollY - line)           ; SB_LINEUP (arrow)
+        case 1: ScrollTo(ScrollY + line)           ; SB_LINEDOWN
+        case 2: ScrollTo(ScrollY - page)           ; SB_PAGEUP (click above the thumb)
+        case 3: ScrollTo(ScrollY + page)           ; SB_PAGEDOWN
+        case 4, 5:                                 ; SB_THUMBPOSITION / SB_THUMBTRACK (dragging)
+            si := Buffer(28, 0)
+            NumPut("UInt", 28, "UInt", 0x10, si)   ; SIF_TRACKPOS
+            DllCall("GetScrollInfo", "Ptr", MammoGui.Hwnd, "Int", 1, "Ptr", si)
+            ScrollTo(NumGet(si, 24, "Int"))
+        case 6: ScrollTo(0)                        ; SB_TOP
+        case 7: ScrollTo(999999)                   ; SB_BOTTOM
+    }
+    return 0
+}
+
+; Mouse wheel over the window or any of its buttons
+OnMouseWheel(wParam, lParam, msg, hwnd) {
+    global MammoGui, ScrollY
+    if (DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr") != MammoGui.Hwnd)   ; 2 = GA_ROOT
+        return
+    delta := (wParam >> 16) & 0xFFFF
+    if (delta > 0x7FFF)
+        delta -= 0x10000
+    ScrollTo(ScrollY - Round(delta / 120 * 60 * A_ScreenDPI / 96))   ; 60 px per notch
+    return 0
+}
 
 ; ============================================================
 ;  BUTTON CLICK HANDLING
@@ -630,9 +748,12 @@ BUTTONS
     NEGATIVE: Assessment 1, Screening Mamm Bilat 1 Year
     Benign - BIR 2: Assessment 2, Screening Mamm Bilat 1 Year
     Needs more imaging - BIR 0: Assessment 0, Recommendation left at default
-- Column = risk (Average / High / No risk calculation).
+- Column = risk (Average / High / No calc = no risk calculation).
 - Button = breast density (Fatty / Scattered / Hetero / Extreme).
 - Findings are never changed. Fill them in yourself.
+
+WINDOW
+- Drag the top or bottom edge to make the window shorter or taller. A scroll bar appears when not everything fits, and the mouse wheel scrolls.
 
 FILL COMPARISON DATE FROM EPIC (checkbox)
 - When checked, the script finds the most recent prior exam in Epic with `"MAM`" in its name and writes `"Prior exam(s) most recently dated MM/DD/YYYY.`" in Comparison.
