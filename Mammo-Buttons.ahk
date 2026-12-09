@@ -4,7 +4,7 @@
 #Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
-AppVersion := "0.1.1"              ; shown in the window title. On every release, bump this
+AppVersion := "0.1.2"              ; shown in the window title. On every release, bump this
                                    ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
@@ -654,6 +654,7 @@ DELAY BETWEEN FIELDS (- / + buttons)
 UPDATES
 - When the script starts, it checks GitHub once for a newer version. The result is shown in small text at the bottom right, with the date and time of the check.
 - `"Check for updates`" checks again at any time. If a check fails, the status line shows a short error code; clicking `"Check for updates`" also shows the full error message.
+- If updates can't be checked, the hospital firewall may be blocking GitHub. Open https://raw.githubusercontent.com/jz99qc/Mammo-PS-GUI/main/Mammo-Buttons-version.txt in your browser, accept the firewall warning, then click `"Check for updates`" again.
 - If a newer version is available, an `"Update script`" button appears. It asks first, keeps a backup of the current script (.bak), installs the new version, and restarts the script.
 
 RESET REPORT
