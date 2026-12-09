@@ -74,7 +74,7 @@ The folder must be one you can write to, because updates replace the script file
 Branch=dev
 ```
 
-The status line then starts with "[dev]".
+Save it (in Notepad, choose "All files" as the type, so it isn't saved as `Mammo-Buttons.ini.txt`), then **close the script and start it again**: the setting is only read when the script starts. The status line then starts with "[dev]"; click **Update script** when it appears.
 
 To go back to released versions, click **Return to main** at the bottom left of the window. It asks first, installs the released version (even if it is older), sets `Branch=main` in the settings file, and restarts.
 
