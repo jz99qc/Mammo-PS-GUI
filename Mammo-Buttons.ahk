@@ -5,7 +5,7 @@
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
 AppVersion := "0.1.0"              ; shown in the window title. On every release, bump this
-                                   ; AND version.txt in the repository to the same number.
+                                   ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
 ;  UPDATES FROM GITHUB
@@ -776,7 +776,7 @@ ChangeDelay(delta) {
 ; ============================================================
 ;  UPDATES
 ; ============================================================
-; Reads version.txt from GitHub and compares it with AppVersion. Shows the result
+; Reads Mammo-Buttons-version.txt from GitHub and compares it with AppVersion. Shows the result
 ; in the status line and shows/hides the "Update script" button.
 CheckForUpdate(manual) {
     global AppVersion, UpdateBaseUrl, UpdateBranch, UpdateStatus, UpdateBtn, RemoteVersion
@@ -785,7 +785,7 @@ CheckForUpdate(manual) {
     stamp := FormatTime(, "MM/dd/yyyy h:mm tt")
     branchTag := (UpdateBranch = "main") ? "" : "[" UpdateBranch "] "
 
-    remoteVer := Trim(HttpGet(UpdateBaseUrl "version.txt?nocache=" A_TickCount), " `t`r`n")
+    remoteVer := Trim(HttpGet(UpdateBaseUrl "Mammo-Buttons-version.txt?nocache=" A_TickCount), " `t`r`n")
     if !RegExMatch(remoteVer, "^\d+(\.\d+)*$") {
         RemoteVersion := ""
         UpdateBtn.Visible := false
@@ -817,7 +817,7 @@ InstallUpdate(*) {
     newCode := HttpGet(UpdateBaseUrl GitHubScript "?nocache=" A_TickCount)
 
     ; Safety checks: must be a real copy of this script carrying the advertised version.
-    ; Blocks saving an error page, an empty file, or a release where version.txt was
+    ; Blocks saving an error page, an empty file, or a release where Mammo-Buttons-version.txt was
     ; bumped but AppVersion wasn't.
     verPattern := 'm)^\s*AppVersion\s*:=\s*"' StrReplace(RemoteVersion, ".", "\.") '"'
     if !InStr(newCode, "@@MAMMO-AUTOUPDATE@@") || !RegExMatch(newCode, verPattern) {
