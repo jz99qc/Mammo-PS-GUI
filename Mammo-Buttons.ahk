@@ -4,7 +4,7 @@
 #Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
-AppVersion := "0.1.4"              ; shown in the window title. On every release, bump this
+AppVersion := "0.1.5"              ; shown at the bottom right of the window. On every release, bump this
                                    ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
@@ -107,7 +107,7 @@ Rows := [
 ; +Resize -MaximizeBox: the height can be changed by dragging the top/bottom edge (the
 ; width is held fixed, see OnGetMinMaxInfo). +0x200000 (WS_VSCROLL) = vertical scroll bar,
 ; shown only when the window is shorter than its contents.
-MammoGui := Gui("+AlwaysOnTop +MinimizeBox +Resize -MaximizeBox +0x200000 +E0x08000000", "Screening Mammo Helper v" AppVersion)
+MammoGui := Gui("+AlwaysOnTop +MinimizeBox +Resize -MaximizeBox +0x200000 +E0x08000000", "Mammo Helper")   ; short title: fits the narrow window
 MammoGui.OnEvent("Close", (*) => ExitApp())
 
 ; Invisible zero-size button, added first, so Windows gives keyboard focus to
@@ -220,9 +220,10 @@ ButtonActions[HelpBtn.Hwnd] := ShowHelp
 CheckBtn := MammoGui.Add("Button", "x10 y+6 w" RowW " -Tabstop", "Check for updates")
 ButtonActions[CheckBtn.Hwnd] := (*) => CheckForUpdate(true)
 
-; Update status line (one short line) and Update button (bottom right, small)
+; Update status line (one short line), version number, and Update button (bottom right, small)
 MammoGui.SetFont("s8 c606060")
 UpdateStatus := MammoGui.Add("Text", "x10 y+10 w" RowW " Right", "Checking for updates...")
+VersionText := MammoGui.Add("Text", "x10 y+2 w" RowW " Right", "v" AppVersion)   ; version, small, below the status
 MammoGui.SetFont("norm cDefault")
 UpdateBtn := MammoGui.Add("Button", "x" (10 + RowW - HalfW) " y+4 w" HalfW " -Tabstop Hidden", "Update script")
 ButtonActions[UpdateBtn.Hwnd] := InstallUpdate
