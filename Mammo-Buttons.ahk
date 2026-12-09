@@ -4,7 +4,7 @@
 #Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
-AppVersion := "0.1.0"              ; shown in the window title. On every release, bump this
+AppVersion := "0.1.1"              ; shown in the window title. On every release, bump this
                                    ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
@@ -23,6 +23,8 @@ SettingsFile   := A_ScriptDir "\Mammo-Buttons.ini"
 UpdateBranch   := IniRead(SettingsFile, "Update", "Branch", "main")
 UpdateBaseUrl  := "https://raw.githubusercontent.com/" GitHubUser "/" GitHubRepo "/" UpdateBranch "/"
 RemoteVersion  := ""               ; newer version found on GitHub ("" = none)
+HttpErrorShort := ""               ; why the last download failed: short code for the status line
+HttpErrorFull  := ""               ; ... and the full Windows message (shown on a manual check)
 
 PSMatch := "ahk_exe Nuance.PowerScribe360.exe"
 
@@ -651,7 +653,7 @@ DELAY BETWEEN FIELDS (- / + buttons)
 
 UPDATES
 - When the script starts, it checks GitHub once for a newer version. The result is shown in small text at the bottom right, with the date and time of the check.
-- `"Check for updates`" checks again at any time.
+- `"Check for updates`" checks again at any time. If a check fails, the status line shows a short error code; clicking `"Check for updates`" also shows the full error message.
 - If a newer version is available, an `"Update script`" button appears. It asks first, keeps a backup of the current script (.bak), installs the new version, and restarts the script.
 
 RESET REPORT
@@ -780,6 +782,7 @@ ChangeDelay(delta) {
 ; in the status line and shows/hides the "Update script" button.
 CheckForUpdate(manual) {
     global AppVersion, UpdateBaseUrl, UpdateBranch, UpdateStatus, UpdateBtn, RemoteVersion
+    global HttpErrorShort, HttpErrorFull
 
     UpdateStatus.Value := "Checking for updates..."
     stamp := FormatTime(, "MM/dd/yyyy h:mm tt")
@@ -787,9 +790,13 @@ CheckForUpdate(manual) {
 
     remoteVer := Trim(HttpGet(UpdateBaseUrl "Mammo-Buttons-version.txt?nocache=" A_TickCount), " `t`r`n")
     if !RegExMatch(remoteVer, "^\d+(\.\d+)*$") {
+        if (HttpErrorShort = "")   ; download worked but the content isn't a version number
+            HttpErrorShort := "bad version file", HttpErrorFull := "The version file didn't contain a version number."
         RemoteVersion := ""
         UpdateBtn.Visible := false
-        UpdateStatus.Value := branchTag "Couldn't check for updates as of " stamp
+        UpdateStatus.Value := branchTag "Couldn't check for updates (" HttpErrorShort ") as of " stamp
+        if manual
+            MsgBox("Couldn't check for updates.`n`n" HttpErrorFull, "Screening Mammo Helper", 262144)
         return
     }
 
@@ -845,16 +852,25 @@ InstallUpdate(*) {
     Reload()
 }
 
-; Downloads a text file. Returns "" on any failure.
+; Downloads a text file. Returns "" on any failure, and records why in
+; HttpErrorShort (e.g. "HTTP 404" or "0x80072EE7") and HttpErrorFull.
 HttpGet(url) {
+    global HttpErrorShort, HttpErrorFull
+    HttpErrorShort := "", HttpErrorFull := ""
     try {
         req := ComObject("WinHttp.WinHttpRequest.5.1")
         req.Open("GET", url, false)
         req.SetRequestHeader("Cache-Control", "no-cache")
         req.SetTimeouts(5000, 5000, 10000, 10000)
         req.Send()
-        return (req.Status = 200) ? req.ResponseText : ""
-    } catch {
+        if (req.Status = 200)
+            return req.ResponseText
+        HttpErrorShort := "HTTP " req.Status
+        HttpErrorFull  := "GitHub answered: HTTP " req.Status " " req.StatusText "`n`n" url
+        return ""
+    } catch as e {
+        HttpErrorShort := RegExMatch(e.Message, "0x[0-9A-Fa-f]{8}", &m) ? m[0] : "error"
+        HttpErrorFull  := "Windows error: " Trim(e.Message, " `t`r`n") "`n`n" url
         return ""
     }
 }
