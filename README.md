@@ -74,7 +74,9 @@ The folder must be one you can write to, because updates replace the script file
 Branch=dev
 ```
 
-The status line then starts with "[dev]". Delete the file to go back to released versions.
+The status line then starts with "[dev]".
+
+To go back to released versions, delete the file. The updater never installs an older version, so if your development version is newer than the latest release, also download `Mammo-Buttons.ahk` from this page by hand and replace your copy.
 
 ---
 
