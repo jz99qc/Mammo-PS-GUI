@@ -4,7 +4,7 @@
 #Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
-AppVersion := "0.1.8"              ; shown at the bottom right of the window. On every release, bump this
+AppVersion := "0.1.9"              ; shown at the bottom right of the window. On every release, bump this
                                    ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
