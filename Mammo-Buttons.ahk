@@ -4,7 +4,7 @@
 #Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
-AppVersion := "0.2.1"              ; shown at the bottom right of the window. On every release, bump this
+AppVersion := "0.2.2"              ; shown at the bottom right of the window. On every release, bump this
                                    ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
@@ -241,6 +241,7 @@ ButtonActions[CheckBtn.Hwnd] := (*) => (GetKeyState("Ctrl") && UpdateBranch = "m
 MammoGui.SetFont("s8 c606060")
 UpdateStatus := MammoGui.Add("Text", "x10 y+10 w" RowW " Right", "Checking for updates...")
 VersionText := MammoGui.Add("Text", "x10 y+2 w" RowW " Right", "v" AppVersion)   ; version, small, below the status
+                                   ; (after each check: + " - dev/main/old", see ShowCodeSource)
 MammoGui.SetFont("norm cDefault")
 UpdateBtn := MammoGui.Add("Button", "x" (10 + RowW - HalfW) " y+4 w" HalfW " -Tabstop Hidden", "Update script")
 ButtonActions[UpdateBtn.Hwnd] := InstallUpdate
@@ -827,6 +828,9 @@ SETTINGS FILE (Mammo-Buttons.ini, testers only)
     [Update]
     Branch=dev
 - No file, or Branch=main: released versions. Branch=dev: test versions, and the status line starts with `"[dev]`".
+- Two different things are shown at the bottom right:
+    The status line's `"[dev]`" = where the script looks for updates (this file).
+    The version line (e.g. `"v0.2.2 - dev`") = what you are running: `"dev`" = a test version newer than the released one, `"main`" = the released version, `"old`" = older than the released version. It appears after each update check.
 - You normally don't need to edit it:
     Ctrl+click `"Check for updates`" sets Branch=dev and restarts the script.
     `"Return to main`" sets Branch=main.
@@ -959,7 +963,7 @@ ChangeDelay(delta) {
 ; in the status line and shows/hides the "Update script" button.
 CheckForUpdate(manual) {
     global AppVersion, UpdateBaseUrl, UpdateBranch, UpdateStatus, UpdateBtn, RemoteVersion
-    global HttpErrorShort, HttpErrorFull
+    global HttpErrorShort, HttpErrorFull, PagesBaseUrl
 
     UpdateStatus.Value := "Checking for updates..."
     stamp := " " Chr(0xB7) " " FormatTime(, "M/d h:mm tt")   ; middle dot + e.g. "12/9 10:30 PM" (short, to fit one line)
@@ -986,6 +990,26 @@ CheckForUpdate(manual) {
         UpdateBtn.Visible := false
         UpdateStatus.Value := branchTag "Up to date" stamp
     }
+
+    ; Where the running code came from: compare with the released (main) version
+    if (UpdateBranch = "main")
+        ShowCodeSource(remoteVer)
+    else
+        ShowCodeSource(Trim(HttpGet(PagesBaseUrl "main/Mammo-Buttons-version.txt?nocache=" A_TickCount), " `t`r`n"))
+}
+
+; Adds to the version text where the running code came from, judged against the
+; released version (dev is always the same as or ahead of main):
+;   newer than main -> "dev" (test code)   same as main -> "main"   older -> "old"
+; If main's version couldn't be read, shows just the version number.
+ShowCodeSource(mainVer) {
+    global AppVersion, VersionText
+    if !RegExMatch(mainVer, "^\d+(\.\d+)*$") {
+        VersionText.Value := "v" AppVersion
+        return
+    }
+    c := CompareVersions(AppVersion, mainVer)
+    VersionText.Value := "v" AppVersion " " Chr(0xB7) " " (c > 0 ? "dev" : c = 0 ? "main" : "old")
 }
 
 ; "Update script" button: asks, then installs the newer version from the current branch.
