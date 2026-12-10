@@ -1,0 +1,50 @@
+# Publishes the script and its version file to GitHub Pages, for the updater:
+#   https://jz99qc.github.io/Mammo-PS-GUI/main/Mammo-Buttons.ahk (and Mammo-Buttons-version.txt)
+#   https://jz99qc.github.io/Mammo-PS-GUI/dev/Mammo-Buttons.ahk  (and Mammo-Buttons-version.txt)
+# The hospital network blocks raw.githubusercontent.com but allows github.io.
+# Every run publishes BOTH branches, whichever one was pushed.
+name: Publish for updater
+
+on:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: src-main
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          path: src-dev
+      - name: Collect files
+        run: |
+          for b in main dev; do
+            mkdir -p "site/$b"
+            cp "src-$b/Mammo-Buttons.ahk" "src-$b/Mammo-Buttons-version.txt" "site/$b/"
+          done
+          touch site/.nojekyll
+          ls -R site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

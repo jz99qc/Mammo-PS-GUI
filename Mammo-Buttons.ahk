@@ -4,14 +4,29 @@
 #Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
-AppVersion := "0.1.7"              ; shown at the bottom right of the window. On every release, bump this
+AppVersion := "0.1.8"              ; shown at the bottom right of the window. On every release, bump this
                                    ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
 ;  UPDATES FROM GITHUB
 ; ============================================================
-; Checked once at startup (and with the "Check for updates" button). Only reads
-; raw.githubusercontent.com - never api.github.com (rate-limited for the shared hospital IP).
+; Checked once at startup (and with the "Check for updates" button). Reads the copies
+; published to GitHub Pages (github.io) by .github/workflows/pages.yml. The hospital
+; network blocks raw.githubusercontent.com. Never use api.github.com (rate-limited for
+; the shared hospital IP).
+;
+; USEFUL ADDRESSES (copy from here to test in a browser on a work PC)
+;   Update site - what the script reads (version files show a number; .ahk files may download):
+;     https://jz99qc.github.io/Mammo-PS-GUI/main/Mammo-Buttons-version.txt
+;     https://jz99qc.github.io/Mammo-PS-GUI/dev/Mammo-Buttons-version.txt
+;     https://jz99qc.github.io/Mammo-PS-GUI/main/Mammo-Buttons.ahk
+;     https://jz99qc.github.io/Mammo-PS-GUI/dev/Mammo-Buttons.ahk
+;   Manual download, if the updater can't be used (ZIP of the whole project):
+;     https://github.com/jz99qc/Mammo-PS-GUI   (green Code button > Download ZIP)
+;     https://codeload.github.com/jz99qc/Mammo-PS-GUI/zip/refs/heads/main
+;     https://codeload.github.com/jz99qc/Mammo-PS-GUI/zip/refs/heads/dev
+;   Blocked on the hospital network as of 2026-12-10 (to re-test now and then):
+;     https://raw.githubusercontent.com/jz99qc/Mammo-PS-GUI/main/Mammo-Buttons-version.txt
 GitHubUser     := "jz99qc"
 GitHubRepo     := "Mammo-PS-GUI"
 GitHubScript   := "Mammo-Buttons.ahk"   ; this script's file name in the repository
@@ -21,7 +36,8 @@ GitHubScript   := "Mammo-Buttons.ahk"   ; this script's file name in the reposit
 ;   Branch=dev
 SettingsFile   := A_ScriptDir "\Mammo-Buttons.ini"
 UpdateBranch   := IniRead(SettingsFile, "Update", "Branch", "main")
-UpdateBaseUrl  := "https://raw.githubusercontent.com/" GitHubUser "/" GitHubRepo "/" UpdateBranch "/"
+PagesBaseUrl   := "https://" GitHubUser ".github.io/" GitHubRepo "/"   ; + "<branch>/<file>"
+UpdateBaseUrl  := PagesBaseUrl UpdateBranch "/"
 RemoteVersion  := ""               ; newer version found on GitHub ("" = none)
 HttpErrorShort := ""               ; why the last download failed: short code for the status line
 HttpErrorFull  := ""               ; ... and the full Windows message (shown on a manual check)
@@ -790,7 +806,7 @@ DELAY BETWEEN FIELDS (- / + buttons)
 UPDATES
 - When the script starts, it checks GitHub once for a newer version. The result is shown in small text at the bottom right, with the date and time of the check.
 - `"Check for updates`" checks again at any time. If a check fails, the status line shows a short error code; clicking `"Check for updates`" also shows the full error message.
-- If updates can't be checked, the hospital firewall may be blocking GitHub. Open https://raw.githubusercontent.com/jz99qc/Mammo-PS-GUI/main/Mammo-Buttons-version.txt in your browser, accept the firewall warning, then click `"Check for updates`" again.
+- If updates can't be checked, the hospital network may be blocking the update site. Open https://jz99qc.github.io/Mammo-PS-GUI/main/Mammo-Buttons-version.txt in your browser: it should show only a version number. If a warning page appears, accept it, then click `"Check for updates`" again.
 - If a newer version is available, an `"Update script`" button appears. It asks first, keeps a backup of the current script (.bak), installs the new version, and restarts the script.
 
 TESTING NEW VERSIONS (testers only)
@@ -976,9 +992,9 @@ InstallUpdate(*) {
 ; "Return to main" button: asks, then installs the released version from main (even if
 ; it is older than this one) and sets Branch=main in the ini so it stays there.
 ReturnToMain(*) {
-    global AppVersion, GitHubUser, GitHubRepo, UpdateBranch, HttpErrorFull
+    global AppVersion, PagesBaseUrl, UpdateBranch, HttpErrorFull
 
-    mainUrl := "https://raw.githubusercontent.com/" GitHubUser "/" GitHubRepo "/main/"
+    mainUrl := PagesBaseUrl "main/"
     mainVer := Trim(HttpGet(mainUrl "Mammo-Buttons-version.txt?nocache=" A_TickCount), " `t`r`n")
     if !RegExMatch(mainVer, "^\d+(\.\d+)*$") {
         MsgBox("Couldn't read the released version from GitHub, so nothing was changed.`n`n" HttpErrorFull,
