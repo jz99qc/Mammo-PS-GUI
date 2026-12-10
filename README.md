@@ -67,14 +67,16 @@ The folder must be one you can write to, because updates replace the script file
 - **Installing:** if a newer version is available, an **Update script** button appears. It asks first, keeps a backup of your current script (`Mammo-Buttons.ahk.bak`), installs the new version, and restarts.
 - **Nothing is installed automatically.**
 
-**For testers only:** to get development versions instead of the released ones, create a file named `Mammo-Buttons.ini` in the same folder containing:
+**For testers only:** to get development versions instead of the released ones, hold **Ctrl** and click **Check for updates**. After you confirm, the script saves the setting and restarts. The status line then starts with "[dev]"; click **Update script** when it appears.
+
+The setting is stored in `Mammo-Buttons.ini`, next to the script:
 
 ```
 [Update]
 Branch=dev
 ```
 
-Save it (in Notepad, choose "All files" as the type, so it isn't saved as `Mammo-Buttons.ini.txt`), then **close the script and start it again**: the setting is only read when the script starts. The status line then starts with "[dev]"; click **Update script** when it appears.
+You can also create or edit this file by hand (in Notepad, choose "All files" as the type, so it isn't saved as `Mammo-Buttons.ini.txt`). Restart the script afterwards: the setting is only read when the script starts.
 
 To go back to released versions, click **Return to main** at the bottom left of the window. It asks first, installs the released version (even if it is older), sets `Branch=main` in the settings file, and restarts.
 

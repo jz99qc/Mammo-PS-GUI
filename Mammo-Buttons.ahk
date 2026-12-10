@@ -4,7 +4,7 @@
 #Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
-AppVersion := "0.1.9"              ; shown at the bottom right of the window. On every release, bump this
+AppVersion := "0.2.0"              ; shown at the bottom right of the window. On every release, bump this
                                    ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
@@ -234,7 +234,8 @@ ButtonActions[HelpBtn.Hwnd] := ShowHelp
 
 ; Check for updates button (manual check), on its own line
 CheckBtn := MammoGui.Add("Button", "x10 y+6 w" RowW " -Tabstop", "Check for updates")
-ButtonActions[CheckBtn.Hwnd] := (*) => CheckForUpdate(true)
+; Ctrl+click (testers): switch to test versions (dev) instead, see SwitchToDev
+ButtonActions[CheckBtn.Hwnd] := (*) => (GetKeyState("Ctrl") && UpdateBranch = "main") ? SwitchToDev() : CheckForUpdate(true)
 
 ; Update status line (one short line), version number, and Update button (bottom right, small)
 MammoGui.SetFont("s8 c606060")
@@ -812,12 +813,10 @@ UPDATES
 TESTING NEW VERSIONS (testers only)
 - Released versions come from `"main`". Test versions come from `"dev`". The status line starts with `"[dev]`" while you are on test versions.
 - To switch to test versions:
-    1. In the script's folder, open Mammo-Buttons.ini in Notepad (or create it) so it contains these two lines:
-         [Update]
-         Branch=dev
-    2. Save it. In Notepad, choose `"All files`" as the type, so it isn't saved as Mammo-Buttons.ini.txt.
-    3. Close the script and start it again. The setting is only read when the script starts.
-    4. Click `"Update script`" when it appears.
+    1. Hold Ctrl and click `"Check for updates`". It asks first.
+    2. The script saves the setting and restarts by itself.
+    3. Click `"Update script`" when it appears (only if there is a newer test version).
+  (The setting is Branch=dev under [Update] in Mammo-Buttons.ini, next to the script. It can also be edited in Notepad; restart the script afterwards.)
 - To go back to the released version:
     1. Click `"Return to main`" at the bottom left. It asks first.
     2. The script installs the released version (even if it is older), changes the ini back to Branch=main, keeps a backup (.bak), and restarts by itself.
@@ -987,6 +986,23 @@ InstallUpdate(*) {
               "Screening Mammo Helper", "YesNo Icon? 262144") != "Yes"   ; 262144 = always on top
         return
     InstallScript(UpdateBaseUrl, RemoteVersion)
+}
+
+; Ctrl+click on "Check for updates" (only while on main): asks, writes Branch=dev to the
+; ini (creating it if needed) and restarts, so the next check offers the test version.
+SwitchToDev() {
+    global SettingsFile
+    if MsgBox("Switch to test versions (dev)?`n`nTest versions may be unfinished. You can switch back anytime with `"Return to main`".`n`nThe script will restart.",
+              "Screening Mammo Helper", "YesNo Icon? Default2 262144") != "Yes"   ; 262144 = always on top
+        return
+    try IniWrite("dev", SettingsFile, "Update", "Branch")
+    catch as e {
+        MsgBox("Couldn't save the setting: " e.Message "`n`nNothing was changed.", "Screening Mammo Helper", 262144)
+        return
+    }
+    ShowNote("Switched to test versions - restarting...")
+    Sleep(1500)
+    Reload()
 }
 
 ; "Return to main" button: asks, then installs the released version from main (even if
