@@ -4,7 +4,7 @@
 #Include UIA-v2.ahk                ; UIA-v2.ahk must be in the same folder as this script
 #Include OCR.ahk                   ; OCR.ahk must be in the same folder as this script (used by Reset)
 
-AppVersion := "0.2.0"              ; shown at the bottom right of the window. On every release, bump this
+AppVersion := "0.2.1"              ; shown at the bottom right of the window. On every release, bump this
                                    ; AND Mammo-Buttons-version.txt in the repository to the same number.
 
 ; ============================================================
@@ -816,10 +816,22 @@ TESTING NEW VERSIONS (testers only)
     1. Hold Ctrl and click `"Check for updates`". It asks first.
     2. The script saves the setting and restarts by itself.
     3. Click `"Update script`" when it appears (only if there is a newer test version).
-  (The setting is Branch=dev under [Update] in Mammo-Buttons.ini, next to the script. It can also be edited in Notepad; restart the script afterwards.)
+  (This saves the setting in Mammo-Buttons.ini; see SETTINGS FILE below.)
 - To go back to the released version:
     1. Click `"Return to main`" at the bottom left. It asks first.
     2. The script installs the released version (even if it is older), changes the ini back to Branch=main, keeps a backup (.bak), and restarts by itself.
+
+SETTINGS FILE (Mammo-Buttons.ini, testers only)
+- It only decides where the script looks for updates: released versions (`"main`") or test versions (`"dev`"). It does not change the version you are running. Only `"Update script`" and `"Return to main`" do that.
+- It sits in the same folder as the script and contains:
+    [Update]
+    Branch=dev
+- No file, or Branch=main: released versions. Branch=dev: test versions, and the status line starts with `"[dev]`".
+- You normally don't need to edit it:
+    Ctrl+click `"Check for updates`" sets Branch=dev and restarts the script.
+    `"Return to main`" sets Branch=main.
+- If you do edit it by hand (in Notepad, save as `"All files`" so it doesn't become Mammo-Buttons.ini.txt), close the script and start it again. The file is only read when the script starts.
+- Changing it by hand to Branch=main does NOT bring back the released version when your test version is newer, because the updater never installs an older version. Use `"Return to main`" instead.
 
 RESET REPORT
 - Clears Breast Density, TC, Breast Assessment, and Recommendation, then replaces the whole report with the RG Screening Mammo [P] template (asks first).
